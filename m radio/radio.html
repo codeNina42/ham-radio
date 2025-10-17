@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Ham-Style Radio Console — Pure HTML/CSS/JS</title>
+<style>
+  :root{
+    --bg:#0b0f1c;--panel:#111935;--ink:#e9f1ff;--muted:#a3b5db;--acc:#6aa2ff;--ok:#2ed573;--warn:#ffb74d;--err:#ff6b6b;
+    --brd:#1b2750;--chip:#0d1430;
+  }
+  *{box-sizing:border-box} html,body{height:100%} body{margin:0;background:linear-gradient(180deg,#0a0e1b,#0c1124);color:var(--ink);font:14px/1.5 ui-sans-serif,system-ui,Segoe UI,Roboto,Arial}
+  header{padding:14px 16px;border-bottom:1px solid var(--brd);background:#0f1631;position:sticky;top:0;z-index:1}
+  h1{margin:0;font-size:18px;letter-spacing:.3px}
+  main{display:grid;gap:16px;grid-template-columns:1fr 1fr; padding:16px}
+  .card{background:var(--panel);border:1px solid var(--brd);border-radius:16px;box-shadow:0 8px 20px rgba(0,0,0,.28);padding:14px}
+  h2{margin:.2rem 0 1rem 0;font-size:16px;color:#cfe0ff}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .col{display:flex;flex-direction:column;gap:8px}
+  button{background:#17234a;border:1px solid #223469;color:var(--ink);padding:10px 14px;border-radius:12px;cursor:pointer}
+  button:hover{filter:brightness(1.1)}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  input[type=range]{width:160px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid #2b3b6e;background:#10183a;color:#cfe0ff;font-size:11px}
+  textarea{width:100%;background:#0d1534;border:1px solid var(--brd);color:var(--ink);border-radius:12px;padding:10px 12px;font-family:ui-monospace,Consolas,Menlo,monospace}
+  label{font-size:12px;color:#d7e3ff}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px}
+  .meter{height:10px;background:#0d1329;border:1px solid var(--brd);border-radius:999px;overflow:hidden}
+  .bar{height:100%;width:2%;background:linear-gradient(90deg,var(--ok),#52ecb5)}
+  canvas{width:100%;height:140px;border-radius:10px;border:1px solid var(--brd);background:#0b122b}
+  audio{width:100%}
+  .chip{background:var(--chip);border:1px solid var(--brd);padding:8px 10px;border-radius:12px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><h1>Ham-Style Radio Console — WebRTC + WebAudio (PTT/VOX, Squelch, CW, Waterfall)</h1></header>
+
+<main>
+  <!-- STATION (Local TX + remote RX) -->
+  <section class="card">
+    <h2>Station Controls</h2>
+    <div class="row">
+      <button id="btnStart">Start Station (Mic)</button>
+      <span class="pill" id="st">idle</span>
+      <span class="pill" id="voxStatus">VOX: off</span>
+      <span class="pill" id="pttStatus">PTT: up</span>
+    </div>
+
+    <div class="grid2">
+      <div class="chip">
+        <div class="row">
+          <button id="btnPTT">PTT</button>
+          <label><input type="checkbox" id="chkVOX"> VOX</label>
+          <label>VOX Thresh <input type="range" id="voxThresh" min="0" max="100" value="35"></label>
+        </div>
+        <div class="row">
+          <label>TX Gain <input type="range" id="txGain" min="0" max="200" value="100"></label>
+          <label>RX Gain <input type="range" id="rxGain" min="0" max="200" value="120"></label>
+          <label>Squelch <input type="range" id="sql" min="0" max="100" value="20"></label>
+        </div>
+        <div class="kv small">
+          <div>Mic:</div><div id="micInfo">—</div>
+          <div>TX Chain:</div><div>HPF 300 Hz → BPF 300–2700 Hz → Soft-clip/AGC</div>
+          <div>RX Chain:</div><div>Squelch gate → RX gain</div>
+        </div>
+        <div style="margin-top:8px">
+          <div class="meter"><div class="bar" id="txLevel"></div></div>
+          <div class="small">TX level</div>
+        </div>
+      </div>
+
+      <div class="chip">
+        <div class="row">
+          <button id="btnRec">Start Recording (RX)</button>
+          <a id="dl" class="small" href="#" download="rx.wav" hidden>Download last recording</a>
+        </div>
+        <audio id="rxAudio" controls></audio>
+        <div class="row">
+          <div class="meter" style="flex:1"><div class="bar" id="rxLevel"></div></div>
+          <span class="small" id="rate">—</span>
+        </div>
+      </div>
+    </div>
+
+    <label style="margin-top:10px">Spectrum (top) & Waterfall (bottom)</label>
+    <canvas id="spec" width="900" height="140"></canvas>
+    <canvas id="water" width="900" height="140"></canvas>
+  </section>
+
+  <!-- LINK (manual signaling) -->
+  <section class="card">
+    <h2>Link (Manual Copy-Paste Signaling, no server)</h2>
+
+    <div class="chip">
+      <div class="row">
+        <button id="btnOffer" disabled>Create Offer</button>
+        <button id="btnCopyOffer" disabled>Copy</button>
+      </div>
+      <label>Offer (send to other side)</label>
+      <textarea id="offerOut" rows="6" readonly></textarea>
+    </div>
+
+    <div class="grid2">
+      <div class="chip">
+        <label>Paste Remote Offer</label>
+        <textarea id="offerIn" rows="6" placeholder="Paste OFFER from the other station"></textarea>
+        <div class="row">
+          <button id="btnSetOffer" disabled>Join Station (Create Answer)</button>
+        </div>
+      </div>
+      <div class="chip">
+        <label>Your Answer (send back)</label>
+        <textarea id="answerOut" rows="6" readonly></textarea>
+        <div class="row">
+          <button id="btnCopyAnswer" disabled>Copy</button>
+        </div>
+        <label>Paste Remote Answer</label>
+        <textarea id="answerIn" rows="6" placeholder="If you created the offer, paste Answer here"></textarea>
+        <div class="row">
+          <button id="btnApplyAnswer" disabled>Apply Answer</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CW & Decoder -->
+  <section class="card">
+    <h2>CW (Morse) Keyer + Basic Decoder</h2>
+    <div class="grid2">
+      <div class="chip">
+        <div class="row">
+          <label>WPM <input type="range" id="wpm" min="5" max="35" value="18"></label>
+          <label>Pitch (Hz) <input type="range" id="pitch" min="300" max="1000" value="700"></label>
+          <button id="btnSendCW" disabled>Send</button>
+        </div>
+        <textarea id="cwText" rows="3" placeholder="Type text to send as CW (A-Z, 0-9, .,/?)"></textarea>
+        <div class="small">While TX open (PTT or VOX), CW is mixed into your signal and sidetone is played.</div>
+      </div>
+      <div class="chip">
+        <div class="row">
+          <label>Decoder Center (Hz) <input type="range" id="decFreq" min="300" max="1000" value="700"></label>
+          <label>BW <input type="range" id="decBW" min="50" max="300" value="140"></label>
+        </div>
+        <textarea id="cwRx" rows="3" placeholder="Decoded CW appears here…" readonly></textarea>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+/* ======= Utility ======= */
+const $ = s=>document.querySelector(s);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const now = ()=>performance.now();
+
+/* ======= State ======= */
+let ac, micStream, micSrc, txHPF, txBPF, txGain, txComp, txMeterNode, txGate; // TX
+let rxAudio = $('#rxAudio'), rxStreamNode, rxGate, rxGainNode, rxAnalyser, rxMeterNode;
+let pc, localSender, remoteStream, mediaRecorder, recChunks=[];
+let spectrum = $('#spec'), waterfall = $('#water');
+let st = $('#st'), rate = $('#rate'), ptt = false, vox = false, lastLevel=0;
+let voxThresh = 0.35;
+let drawRAF;
+
+/* ======= Start Station ======= */
+$('#btnStart').onclick = async ()=>{
+  try{
+    st.textContent='starting…';
+    ac = new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+    micStream = await navigator.mediaDevices.getUserMedia({audio:{
+      channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:false
+    }});
+    $('#micInfo').textContent = (micStream.getAudioTracks()[0].label||'Microphone') + ` @ ${ac.sampleRate} Hz`;
+
+    // TX chain
+    micSrc = ac.createMediaStreamSource(micStream);
+    txHPF = ac.createBiquadFilter(); txHPF.type='highpass'; txHPF.frequency.value=300; txHPF.Q.value=0.707;
+    txBPF = ac.createBiquadFilter(); txBPF.type='bandpass'; txBPF.frequency.value=1600; txBPF.Q.value=0.9;
+    txGain = ac.createGain(); txGain.gain.value = 1.0;
+    txComp = ac.createDynamicsCompressor(); txComp.threshold.value=-18; txComp.ratio.value=3; txComp.attack.value=0.005; txComp.release.value=0.125;
+    txGate = ac.createGain(); txGate.gain.value = 0.0; // gated by PTT/VOX
+    txMeterNode = levelMeter(ac, lvl => $('#txLevel').style.width = (clamp(lvl*220,0,100))+'%');
+
+    // Connect TX monitor (silent)
+    micSrc.connect(txHPF); txHPF.connect(txBPF); txBPF.connect(txGain); txGain.connect(txComp); txComp.connect(txMeterNode.in);
+    // TX chain to destination only as sidetone when TX open (we’ll not loop to speakers to avoid echo)
+
+    // RX chain
+    rxGate = ac.createGain(); rxGate.gain.value = 0.0;
+    rxGainNode = ac.createGain(); rxGainNode.gain.value = 1.2;
+    rxAnalyser = ac.createAnalyser(); rxAnalyser.fftSize=2048; rxAnalyser.smoothingTimeConstant=0.8;
+    rxMeterNode = levelMeter(ac, lvl => $('#rxLevel').style.width = (clamp(lvl*220,0,100))+'%');
+
+    rxGate.connect(rxGainNode); rxGainNode.connect(rxAnalyser); rxAnalyser.connect(rxMeterNode.in); rxMeterNode.out.connect(ac.destination);
+
+    // WebRTC
+    pc = new RTCPeerConnection({iceServers: []});
+    remoteStream = new MediaStream();
+    pc.ontrack = (ev)=>{ remoteStream.addTrack(ev.track); rxAudio.srcObject = remoteStream; rxAudio.play().catch(()=>{}); };
+    pc.onicecandidate = (e)=>{ if(!e.candidate){ $('#offerOut').value = JSON.stringify(pc.localDescription); $('#btnCopyOffer').disabled=false; } };
+
+    // Add mic track (through TX gate) to RTCPeerConnection
+    const txDest = ac.createMediaStreamDestination();
+    txComp.connect(txGate); txGate.connect(txDest); // gated audio to WebRTC
+    localSender = pc.addTrack(txDest.stream.getAudioTracks()[0], txDest.stream);
+
+    // Also route remote audio into RX chain
+    rxStreamNode = ac.createMediaStreamSource(new MediaStream()); // placeholder
+    pc.ontrack = (ev)=>{
+      remoteStream = new MediaStream([ev.track]);
+      rxAudio.srcObject = remoteStream;
+      rxAudio.play().catch(()=>{});
+      rxStreamNode = ac.createMediaStreamSource(remoteStream);
+      rxStreamNode.connect(rxGate);
+    };
+
+    st.textContent='ready (create/link)';
+    $('#btnOffer').disabled=false;
+    hookUI();
+    startDrawLoops();
+  }catch(err){
+    st.textContent='error';
+    alert('Error starting station: '+err.message);
+  }
+};
+
+/* ======= Offer / Answer ======= */
+$('#btnOffer').onclick = async ()=>{
+  st.textContent='creating offer…';
+  const offer = await pc.createOffer({offerToReceiveAudio:true});
+  await pc.setLocalDescription(offer);
+};
+$('#btnCopyOffer').onclick = async ()=>{ await navigator.clipboard.writeText($('#offerOut').value); };
+$('#btnSetOffer').onclick = async ()=>{
+  try{
+    const obj = JSON.parse($('#offerIn').value.trim());
+    if(!ac){ // ensure we can play audio
+      ac = new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+      // attach RX chain if not started from left card
+      rxGate = ac.createGain(); rxGainNode = ac.createGain(); rxAnalyser = ac.createAnalyser(); rxAnalyser.fftSize=2048;
+      rxMeterNode = levelMeter(ac, lvl => $('#rxLevel').style.width = (clamp(lvl*220,0,100))+'%');
+      rxGate.connect(rxGainNode); rxGainNode.connect(rxAnalyser); rxAnalyser.connect(rxMeterNode.in); rxMeterNode.out.connect(ac.destination);
+      startDrawLoops();
+    }
+    pc = new RTCPeerConnection({iceServers: []});
+    remoteStream = new MediaStream();
+    pc.ontrack = (ev)=>{ remoteStream.addTrack(ev.track); rxAudio.srcObject = remoteStream; rxAudio.play().catch(()=>{}); const sn = ac.createMediaStreamSource(remoteStream); sn.connect(rxGate); };
+    pc.onicecandidate = (e)=>{ if(!e.candidate){ $('#answerOut').value = JSON.stringify(pc.localDescription); $('#btnCopyAnswer').disabled=false; st.textContent='answer ready'; } };
+    await pc.setRemoteDescription(obj);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    // Add local mic if we have it
+    if(micStream){
+      const txDest = ac.createMediaStreamDestination();
+      txComp.connect(txGate); txGate.connect(txDest);
+      localSender = pc.addTrack(txDest.stream.getAudioTracks()[0], txDest.stream);
+    }
+  }catch(err){ alert('Set offer failed: '+err.message); }
+};
+$('#btnCopyAnswer').onclick = async ()=>{ await navigator.clipboard.writeText($('#answerOut').value); };
+$('#btnApplyAnswer').onclick = async ()=>{
+  try{
+    const ans = JSON.parse($('#answerIn').value.trim());
+    await pc.setRemoteDescription(ans);
+    st.textContent='linked';
+  }catch(err){ alert('Apply answer failed: '+err.message); }
+};
+$('#offerIn').addEventListener('input',()=> $('#btnSetOffer').disabled = $('#offerIn').value.trim().length<10 );
+$('#answerIn').addEventListener('input',()=> $('#btnApplyAnswer').disabled = $('#answerIn').value.trim().length<10 );
+
+/* ======= UI Handlers (PTT/VOX/Gain/Squelch) ======= */
+function hookUI(){
+  // Gains
+  const txG = $('#txGain'), rxG=$('#rxGain'), sql=$('#sql');
+  txG.oninput = ()=> txGain.gain.value = (+txG.value)/100;
+  rxG.oninput = ()=> rxGainNode.gain.value = (+rxG.value)/100;
+  // Squelch uses meter level to open gate
+  let squelch = (+sql.value)/100;
+  sql.oninput = ()=> squelch = (+sql.value)/100;
+
+  // PTT button & Space key
+  $('#btnPTT').onmousedown = ()=> setPTT(true);
+  $('#btnPTT').onmouseup = ()=> setPTT(false);
+  document.addEventListener('keydown',e=>{ if(e.code==='Space'){ e.preventDefault(); setPTT(true);} });
+  document.addEventListener('keyup',e=>{ if(e.code==='Space'){ e.preventDefault(); setPTT(false);} });
+
+  // VOX
+  $('#chkVOX').onchange = (e)=>{ vox = e.target.checked; $('#voxStatus').textContent = 'VOX: '+(vox?'on':'off'); };
+  $('#voxThresh').oninput = e=>{ voxThresh = (+e.target.value)/100; };
+
+  // Recording (RX)
+  $('#btnRec').onclick = ()=>{
+    if(!remoteStream || remoteStream.getAudioTracks().length===0){ alert('No RX stream yet. Link first.'); return; }
+    if(!mediaRecorder || mediaRecorder.state==='inactive'){
+      recChunks=[]; mediaRecorder = new MediaRecorder(remoteStream, {mimeType: 'audio/webm;codecs=opus'});
+      mediaRecorder.ondataavailable = e=> recChunks.push(e.data);
+      mediaRecorder.onstop = ()=>{
+        const blob = new Blob(recChunks, {type:'audio/webm'});
+        const url = URL.createObjectURL(blob);
+        $('#dl').href = url; $('#dl').hidden=false;
+      };
+      mediaRecorder.start();
+      $('#btnRec').textContent='Stop Recording';
+    }else{
+      mediaRecorder.stop();
+      $('#btnRec').textContent='Start Recording (RX)';
+    }
+  };
+
+  // RX gate open/close by level (squelch)
+  setInterval(()=>{
+    const lvl = rxMeterNode.last || 0;
+    rxGate.gain.value = (lvl > squelch) ? 1 : 0;
+  }, 30);
+
+  // CW send
+  $('#btnSendCW').disabled=false;
+  $('#btnSendCW').onclick = ()=> sendCW($('#cwText').value || '');
+}
+
+/* ======= PTT / VOX gate logic ======= */
+function setPTT(v){
+  ptt = !!v;
+  $('#pttStatus').textContent = 'PTT: ' + (ptt?'down':'up');
+  updateTxGate();
+}
+function updateTxGate(){
+  const open = ptt || (vox && lastLevel > voxThresh);
+  txGate.gain.setTargetAtTime(open?1.0:0.0, ac.currentTime, 0.01);
+  // sidetone monitor only when open (handled inside CW send)
+}
+function levelMeter(ac, cb){
+  const analyser = ac.createAnalyser(); analyser.fftSize=1024; analyser.smoothingTimeConstant=0.6;
+  const gain = ac.createGain(); const out = ac.createGain(); out.gain.value=0; // silent tap
+  gain.connect(analyser); analyser.connect(out);
+  const buf = new Uint8Array(analyser.frequencyBinCount);
+  let last=0;
+  function tick(){
+    analyser.getByteFrequencyData(buf);
+    let sum=0; for(let i=0;i<buf.length;i++) sum += buf[i];
+    const lvl = sum/(buf.length*255); last = lvl; cb(lvl);
+    if(analyser.context.state!=='closed') requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  return {in:gain, out:out, analyser, get last(){return last;}};
+}
+
+/* ======= Draw spectrum & waterfall ======= */
+function startDrawLoops(){
+  if(!rxAnalyser) return;
+  const spCtx = spectrum.getContext('2d'), wfCtx = waterfall.getContext('2d');
+  const bins = new Uint8Array(rxAnalyser.frequencyBinCount);
+  function draw(){
+    rxAnalyser.getByteFrequencyData(bins);
+    // Spectrum
+    spCtx.clearRect(0,0,spectrum.width,spectrum.height);
+    spCtx.fillStyle='#0c1531'; spCtx.fillRect(0,0,spectrum.width,spectrum.height);
+    spCtx.strokeStyle='#7aa2ff'; spCtx.lineWidth=1; spCtx.beginPath();
+    for(let i=0;i<bins.length;i++){
+      const x = i / (bins.length-1) * spectrum.width;
+      const y = spectrum.height - (bins[i]/255)*spectrum.height;
+      if(i===0) spCtx.moveTo(x,y); else spCtx.lineTo(x,y);
+    }
+    spCtx.stroke();
+    // Waterfall: scroll up
+    const row = wfCtx.getImageData(0,0,waterfall.width, waterfall.height-1);
+    wfCtx.putImageData(row,0,-1);
+    // draw new bottom line
+    for(let x=0;x<waterfall.width;x++){
+      const i = Math.floor(x / waterfall.width * bins.length);
+      const v = bins[i]/255; // 0..1
+      const r = Math.floor(20+235*v), g=Math.floor(20+180*v), b=Math.floor(40+255*v*0.6);
+      wfCtx.fillStyle = `rgb(${r},${g},${b})`;
+      wfCtx.fillRect(x, waterfall.height-1, 1, 1);
+    }
+    drawRAF = requestAnimationFrame(draw);
+  }
+  if(drawRAF) cancelAnimationFrame(drawRAF);
+  drawRAF = requestAnimationFrame(draw);
+}
+
+/* ======= Simple CW keyer & decoder ======= */
+const MORSE = {
+  A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',K:'-.-',L:'.-..',
+  M:'--',N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..',
+  '0':'-----','1':'.----','2':'..---','3':'...--','4':'....-','5':'.....','6':'-....','7':'--...','8':'---..','9':'----.',
+  '.':'.-.-.-',',':'--..--','?':'..--..','/':'-..-.'
+};
+const REV = Object.fromEntries(Object.entries(MORSE).flatMap(([k,v])=>[[v,k]]));
+
+async function sendCW(text){
+  if(!ac) return;
+  text = text.toUpperCase().replace(/[^A-Z0-9.,/? ]/g,'');
+  const wpm = +$('#wpm').value;
+  const pitch = +$('#pitch').value;
+  const unit = 1.2 / wpm; // seconds per dit (PARIS)
+  const envA = 0.004, envR=0.01;
+
+  // tone osc
+  const osc = ac.createOscillator(); osc.type='sine'; osc.frequency.value=pitch;
+  const g = ac.createGain(); g.gain.value=0;
+  osc.connect(g);
+
+  // Mix sidetone to speakers
+  g.connect(ac.destination);
+
+  // Mix CW into TX chain BEFORE compressor if TX open
+  const cwDest = ac.createGain(); cwDest.gain.value=0.5;
+  g.connect(cwDest); cwDest.connect(txComp);
+
+  osc.start();
+
+  const gate = (on,dur)=>{
+    g.gain.cancelScheduledValues(ac.currentTime);
+    g.gain.setTargetAtTime(on?0.9:0.0, ac.currentTime, on?envA:envR);
+    return new Promise(res=> setTimeout(res, dur*1000));
+  };
+
+  // Ensure TX open during send
+  const prevPTT = ptt;
+  setPTT(true);
+
+  for(const ch of text){
+    if(ch===' '){ await gate(false, unit*7); continue; }
+    const code = MORSE[ch] || '';
+    for(let i=0;i<code.length;i++){
+      await gate(true, code[i]==='.' ? unit : unit*3);
+      await gate(false, unit); // intra-char space
+    }
+    await gate(false, unit*3); // inter-char
+  }
+  await gate(false, unit*7);
+  osc.stop();
+  if(!prevPTT) setPTT(false);
+}
+
+// CW decoder: narrow band-pass around decFreq, detect on/off timing → dots/dashes → text (very basic)
+(function cwDecoder(){
+  let ctx, bp1, bp2, an, buf, lastState=0, t0=0, acc=[];
+  function init(){
+    if(!ac || !rxAnalyser) return;
+    ctx = ac;
+    const center = +$('#decFreq').value, bw = +$('#decBW').value;
+    bp1 = ctx.createBiquadFilter(); bp1.type='bandpass'; bp1.frequency.value=center; bp1.Q.value=center/bw;
+    bp2 = ctx.createBiquadFilter(); bp2.type='bandpass'; bp2.frequency.value=center; bp2.Q.value=center/bw;
+    an = ctx.createAnalyser(); an.fftSize=512; an.smoothingTimeConstant=0.2;
+    // Tap from RX chain
+    rxGainNode.connect(bp1); bp1.connect(bp2); bp2.connect(an);
+    buf = new Uint8Array(an.frequencyBinCount);
+    requestAnimationFrame(step);
+  }
+  function step(){
+    if(!an) return;
+    an.getByteFrequencyData(buf);
+    let s=0; for(let i=0;i<buf.length;i++) s+=buf[i];
+    const lvl = s/(buf.length*255);
+    const on = lvl>0.2 ? 1 : 0; // crude
+    const t = now();
+    if(t0===0) t0=t;
+    if(on!==lastState){
+      const dt = (t - t0)/1000;
+      t0=t;
+      const wpm = +$('#wpm').value;
+      const unit = 1.2 / wpm;
+      // classify segment
+      if(lastState===1){ // tone ended → dit/dah
+        acc.push( dt < unit*2 ? '.' : '-' );
+      }else{ // silence ended → gap classify
+        if(dt >= unit*6){ // word gap
+          flushChar(); $('#cwRx').value += ' ';
+        }else if(dt >= unit*2.5){ // letter gap
+          flushChar();
+        }
+      }
+      lastState = on;
+    }
+    requestAnimationFrame(step);
+  }
+  function flushChar(){
+    if(!acc.length) return;
+    const code = acc.join('');
+    const ch = REV[code] || '□';
+    $('#cwRx').value += ch;
+    acc.length=0;
+  }
+  // reinit on UI changes
+  ['decFreq','decBW'].forEach(id=> $('#'+id).addEventListener('input',()=>{
+    if(!ctx) return; bp1.disconnect(); bp2.disconnect(); an.disconnect();
+    init();
+  }));
+  setInterval(()=>{ if(!ctx && ac) init(); }, 800);
+})();
+
+/* ======= Periodic updates ======= */
+setInterval(()=>{
+  if(!txMeterNode) return;
+  lastLevel = txMeterNode.last || 0;
+  $('#voxStatus').textContent = 'VOX: ' + (vox ? 'on' : 'off');
+  updateTxGate();
+}, 40);
+
+/* ======= Bitrate display (approx from RTCPeerConnection stats) ======= */
+setInterval(async ()=>{
+  if(!pc) return;
+  try{
+    const stats = await pc.getStats(null);
+    let br='—';
+    stats.forEach(s=>{
+      if(s.type==='inbound-rtp' && s.kind==='audio') br = (s.bitrateMean ? (s.bitrateMean/1000).toFixed(1) : (s.bytesReceived? (s.bytesReceived/1000).toFixed(1):'—'))+' kbps';
+    });
+    rate.textContent = 'RX rate: '+br;
+  }catch{}
+}, 1000);
+</script>
+</body>
+</html>
